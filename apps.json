@@ -1,0 +1,28 @@
+{
+  "name": "WinApps 应用源",
+  "identifier": "io.github.winapps-share.apps",
+  "iconURL": "https://cdn.winapps.cc/images/winapps_logo300x300.webp",
+  "apps": [
+    {
+      "name": "Dopamine",
+      "bundleIdentifier": "com.opa334.Dopamine",
+      "developerName": "opa334",
+      "localizedDescription": "Dopamine 越狱",
+      "iconURL": "https://ellekit.space/dopamine/assets/icon.png",
+      "version": "3.0.13",
+      "versionDate": "2026-11-03T16:28:05Z",
+      "downloadURL": "https://github.com/opa334/Dopamine/releases/download/3.0.13/Dopamine.ipa",
+      "size": 55422988,
+      "versions": [
+        {
+          "version": "3.0.13",
+          "date": "2026-11-03T16:28:05Z",
+          "downloadURL": "https://github.com/opa334/Dopamine/releases/download/3.0.13/Dopamine.ipa",
+          "size": 55422988,
+          "minOSVersion": "15.0"
+        }
+      ]
+    }
+  ],
+  "news": []
+}
