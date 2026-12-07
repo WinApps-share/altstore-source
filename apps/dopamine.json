@@ -10,7 +10,8 @@
       "date": "2026-11-03T16:28:05Z",
       "downloadURL": "https://github.com/opa334/Dopamine/releases/download/3.0.13/Dopamine.ipa",
       "size": 55422988,
-      "minOSVersion": "15.0"
+      "minOSVersion": "15.0",
+      "buildVersion": "1"
     }
   ],
   "update": {
