@@ -22,6 +22,28 @@
           "minOSVersion": "15.0"
         }
       ]
+    },
+    {
+      "name": "LiveContainer",
+      "bundleIdentifier": "com.kdt.livecontainer",
+      "developerName": "LiveContainer",
+      "localizedDescription": "在一个容器里导入、管理和运行 iOS 应用。此处收录官方独立版，不包含 SideStore。",
+      "iconURL": "https://raw.githubusercontent.com/LiveContainer/LiveContainer/3.8.0/screenshots/livecontainer_icon.png",
+      "category": "utilities",
+      "version": "3.8.0",
+      "versionDate": "2026-07-17T07:44:20Z",
+      "downloadURL": "https://github.com/LiveContainer/LiveContainer/releases/download/3.8.0/LiveContainer.ipa",
+      "size": 4707271,
+      "versions": [
+        {
+          "version": "3.8.0",
+          "buildVersion": "3.8.0",
+          "date": "2026-07-17T07:44:20Z",
+          "downloadURL": "https://github.com/LiveContainer/LiveContainer/releases/download/3.8.0/LiveContainer.ipa",
+          "size": 4707271,
+          "minOSVersion": "15.0"
+        }
+      ]
     }
   ],
   "news": []
