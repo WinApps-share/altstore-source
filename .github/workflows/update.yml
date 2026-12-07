@@ -8,6 +8,10 @@ on:
         description: '只检查一个 App（清单文件名，不含 .json）；留空检查全部'
         type: string
         required: false
+      force:
+        description: '测试：同版本也生成测试订阅，不发布'
+        type: boolean
+        default: false
 concurrency:
   group: altstore-update
   cancel-in-progress: false
@@ -31,14 +35,21 @@ jobs:
         continue-on-error: true
         env:
           APP: ${{ inputs.app }}
+          FORCE: ${{ inputs.force }}
         shell: bash
         run: |
-          if [[ -n "$APP" ]]; then
-            python3 scripts/source.py update -- "$APP"
-          else
-            python3 scripts/source.py update
-          fi
+          args=(update)
+          if [[ "$FORCE" == true ]]; then args+=(--force); fi
+          if [[ -n "$APP" ]]; then args+=(-- "$APP"); fi
+          python3 scripts/source.py "${args[@]}"
+      - name: Upload test feed
+        if: inputs.force == true && steps.scan.outputs.force_output != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: altstore-test-feed
+          path: ${{ steps.scan.outputs.force_output }}
       - name: Verify and publish updates
+        if: inputs.force != true
         shell: bash
         run: |
           python3 scripts/source.py build --check

@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """Build the public Classic feed and optionally check opted-in GitHub apps."""
 import argparse
+from contextlib import contextmanager
+from dataclasses import dataclass
 import datetime as dt
-import fnmatch
 import hashlib
 import json
 import os
 from pathlib import Path
 import plistlib
 import re
+import signal
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -26,14 +29,92 @@ LEGACY = {"version": "version", "versionDate": "date", "downloadURL": "downloadU
 VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)*")
 SLUG = re.compile(r"[a-z0-9]+(?:[-_][a-z0-9]+)*")
 BUNDLE = re.compile(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
-REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 MAX_IPA = 300 * 1024 * 1024
 MAX_PLIST = 1024 * 1024
+DEFAULT_TIMEOUT = 300
 
 
 def require(ok, message):
     if not ok:
         raise ValueError(message)
+
+
+@contextmanager
+def app_deadline(seconds):
+    # The CLI runs on macOS and Linux, in the main thread.
+    def expired(_signum, _frame):
+        raise TimeoutError("App 检查达到总时限")
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, seconds)
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+@dataclass(frozen=True)
+class DownloadProgress:
+    received: int
+    total: int
+
+    @property
+    def percent(self):
+        return self.received * 100 // self.total
+
+    def __str__(self):
+        return f"下载安装包：{self.percent}%（{self.received / 1048576:.1f}/{self.total / 1048576:.1f} MiB）"
+
+
+class TerminalReporter:
+    def __init__(self, name, stream):
+        self.name = name
+        self.stream = stream
+        self.in_place = stream.isatty() and os.environ.get("TERM") != "dumb" and not os.environ.get("CI")
+        self.active_bar = False
+        self.phase = "开始检查"
+
+    def __call__(self, event):
+        self.phase = str(event)
+        if self.in_place and isinstance(event, DownloadProgress):
+            try:
+                columns = os.get_terminal_size(self.stream.fileno()).columns
+            except (OSError, ValueError):
+                columns = 80
+            stats = f"{event.percent:3d}%  {event.received / 1048576:.1f}/{event.total / 1048576:.1f} MiB"
+            name = self.name[:24]
+            width = min(30, columns - len(name) - len(stats) - 7)
+            if width >= 8:
+                filled = width * event.percent // 100
+                bar = "#" * filled + "-" * (width - filled)
+                print(f"\r\x1b[2K{name}  [{bar}] {stats}", end="", file=self.stream, flush=True)
+                self.active_bar = True
+                return
+        self.finish()
+        print(f"{self.name}：{self.phase}", file=self.stream, flush=True)
+
+    def finish(self):
+        if self.active_bar:
+            print(file=self.stream, flush=True)
+            self.active_bar = False
+
+
+def download_chunks(response, out, size, report):
+    digest = hashlib.sha256()
+    received = 0
+    last = time.monotonic()
+    while chunk := response.read1(256 * 1024):
+        received += len(chunk)
+        require(received <= size, "下载大小和上游声明不符")
+        digest.update(chunk)
+        out.write(chunk)
+        now = time.monotonic()
+        if now - last >= 2 or received == size:
+            report(DownloadProgress(received, size))
+            last = now
+    require(received == size, "下载大小和上游声明不符")
+    return digest
 
 
 def json_text(data):
@@ -66,6 +147,23 @@ def order_key(value):
     return (dotted(value["version"]), dotted(value.get("buildVersion", "0")))
 
 
+def github_release_repo(url):
+    require(isinstance(url, str), "url 必须是完整的 GitHub 仓库地址")
+    match = re.fullmatch(r"https://github[.]com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:/releases)?/?", url)
+    require(bool(match) and not any(part in (".", "..") for part in match[1].split("/")),
+            "url 必须是 HTTPS GitHub 仓库首页或 Releases 页地址")
+    return match[1]
+
+
+def compile_asset_regex(pattern):
+    require(isinstance(pattern, str) and 0 < len(pattern.strip()) and len(pattern) <= 160,
+            "regex 必须是非空正则表达式（最多 160 个字符）")
+    try:
+        return re.compile(pattern, re.IGNORECASE)
+    except re.error as err:
+        raise ValueError(f"无效的 regex：{err}") from err
+
+
 def check_app(app, slug):
     require(isinstance(app, dict), f"{slug}：清单必须是对象")
     for field in ("name", "bundleIdentifier", "developerName", "localizedDescription"):
@@ -93,12 +191,11 @@ def check_app(app, slug):
             require(dotted(item["minOSVersion"]) <= dotted(item["maxOSVersion"]), f"{slug}：iOS 版本范围无效")
     if "update" in app:
         rule = app["update"]
-        require(isinstance(rule, dict) and set(rule) == {"type", "repo", "asset"}, f"{slug}：update 需要 type、repo、asset")
+        require(isinstance(rule, dict) and set(rule) == {"type", "url", "regex"},
+                f"{slug}：update 需要 type、url、regex")
         require(rule["type"] == "github-release", f"{slug}：未知上游类型")
-        require(isinstance(rule["repo"], str) and REPO.fullmatch(rule["repo"]) and
-                not any(part in (".", "..") for part in rule["repo"].split("/")), f"{slug}：上游仓库无效")
-        require(isinstance(rule["asset"], str) and len(rule["asset"]) <= 160
-                and bool(re.fullmatch(r"[A-Za-z0-9 _.*?+-]+\.ipa", rule["asset"], re.I)), f"{slug}：IPA 匹配规则无效")
+        github_release_repo(rule["url"])
+        compile_asset_regex(rule["regex"])
 
 
 def build(apps):
@@ -155,9 +252,12 @@ def latest_release(repo):
 
 
 def pick_asset(release, rule):
-    candidates = [a for a in release.get("assets", []) if isinstance(a.get("name"), str)
-                  and a["name"].lower().endswith(".ipa")
-                  and fnmatch.fnmatchcase(a["name"].casefold(), rule["asset"].casefold())]
+    regex = compile_asset_regex(rule["regex"])
+    candidates = []
+    for asset in release.get("assets", []):
+        name = asset.get("name")
+        if isinstance(name, str) and len(name) <= 255 and name.lower().endswith(".ipa") and regex.fullmatch(name):
+            candidates.append(asset)
     require(len(candidates) <= 1, "匹配到多个 IPA，请收紧文件名规则")
     return candidates[0] if candidates else None
 
@@ -173,40 +273,37 @@ def read_ipa(path):
         return plistlib.loads(data)
 
 
-def fetch_metadata(asset, repo):
+def fetch_metadata(asset, repo, *, report=lambda _: None):
     url, size = asset["browser_download_url"], asset["size"]
     require(type(size) is int and 0 < size <= MAX_IPA, "IPA 大小超出限制")
     require(isinstance(url, str) and url.startswith(f"https://github.com/{repo}/releases/download/"),
             "IPA 地址不属于配置的 GitHub 仓库")
     request = urllib.request.Request(url, headers={"User-Agent": "winapps-altstore-source"})
-    digest = hashlib.sha256()
     with tempfile.TemporaryDirectory() as folder:
         ipa = Path(folder) / "app.ipa"
-        received = 0
+        report(DownloadProgress(0, size))
         with urllib.request.build_opener(AssetRedirect).open(request, timeout=25) as response, ipa.open("wb") as out:
-            while chunk := response.read(256 * 1024):
-                received += len(chunk)
-                require(received <= size, "下载大小和上游声明不符")
-                digest.update(chunk)
-                out.write(chunk)
-        require(received == size, "下载大小和上游声明不符")
+            digest = download_chunks(response, out, size, report)
+        report("校验安装包并读取版本信息")
         if asset.get("digest"):
             require(asset["digest"] == "sha256:" + digest.hexdigest(), "IPA 校验和不符")
         return read_ipa(ipa)
 
 
-def check_update(app, *, fetch_release=latest_release, read_metadata=fetch_metadata):
+def check_update(app, *, force=False, fetch_release=latest_release, read_metadata=None, report=lambda _: None):
     rule = app["update"]
-    release = fetch_release(rule["repo"])
+    repo = github_release_repo(rule["url"])
+    report("查询 GitHub Releases")
+    release = fetch_release(repo)
     if not release:
         return None, "没有正式发布"
     asset = pick_asset(release, rule)
     if not asset:
         return None, "上游发布未附匹配的 IPA，保留现有版本"
     current = app["versions"][0]
-    if asset.get("browser_download_url") == current["downloadURL"]:
+    if not force and asset.get("browser_download_url") == current["downloadURL"]:
         return None, "下载地址不变"
-    meta = read_metadata(asset, rule["repo"])
+    meta = read_metadata(asset, repo) if read_metadata else fetch_metadata(asset, repo, report=report)
     require(meta.get("CFBundleIdentifier") == app["bundleIdentifier"], "IPA 的 Bundle ID 与清单不一致")
     entry = {
         "version": meta.get("CFBundleShortVersionString"),
@@ -218,8 +315,15 @@ def check_update(app, *, fetch_release=latest_release, read_metadata=fetch_metad
     require(bool(entry["buildVersion"]), "IPA 未声明 Build")
     require(bool(meta.get("MinimumOSVersion")), "IPA 未声明最低 iOS 版本，需人工核对")
     entry["minOSVersion"] = meta["MinimumOSVersion"]
-    if order_key(entry) <= order_key(current):
-        return None, "包内版本未增加"
+    if force:
+        check_app({**app, "versions": [entry]}, "测试版本")
+    latest, candidate = order_key(current), order_key(entry)
+    if candidate < latest:
+        return None, "上游安装包版本更旧，未降级"
+    if candidate == latest:
+        if not force:
+            return None, "包内版本未增加"
+        return {**app, "versions": [entry, *app["versions"][1:]]}, "同版本已走完更新流程，不追加重复记录"
     next_app = {**app, "versions": [entry, *app["versions"]]}
     return next_app, entry["version"]
 
@@ -232,7 +336,11 @@ def main():
     updater = sub.add_parser("update")
     updater.add_argument("app", nargs="?", help="apps 中的清单文件名，不含 .json")
     updater.add_argument("--dry-run", action="store_true")
+    updater.add_argument("--force", action="store_true", help="测试：即使同版本也生成测试订阅，不覆盖正式文件")
+    updater.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT, help="每个 App 的检查总时限，单位秒（默认 300）")
     args = parser.parse_args()
+    if args.command == "update" and not 1 <= args.timeout <= 3600:
+        updater.error("--timeout 必须在 1 至 3600 秒之间")
     paths = {p.stem: p for p in sorted((ROOT / "apps").glob("*.json"))}
     apps = {name: load_json(path) for name, path in paths.items()}
     require(all(SLUG.fullmatch(name) for name in paths), "清单文件名应使用小写字母、数字、连字符或下划线")
@@ -245,32 +353,52 @@ def main():
             atomic_text(feed, output)
         return 0
     require(not args.app or args.app in apps, "找不到指定的 App")
+    dry_run = args.dry_run or args.force
     changes, rows, failures = {}, [], 0
     for name in [args.app] if args.app else sorted(apps):
         app = apps[name]
         if "update" not in app:
             rows.append((name, "手动维护", "未启用自动检查"))
             continue
+        report = TerminalReporter(name, sys.stderr)
         try:
-            changed, detail = check_update(app)
+            with app_deadline(args.timeout):
+                changed, detail = check_update(app, force=args.force, report=report)
             if changed:
                 check_app(changed, name)
                 changes[name] = changed
-            rows.append((name, "待更新" if args.dry_run and changed else "已更新" if changed else "无更新", detail))
+            status = "无更新"
+            if changed:
+                status = "已生成测试清单" if args.force else "待更新" if dry_run else "已更新"
+            rows.append((name, status, detail))
         except Exception as err:
             failures += 1
-            if isinstance(err, urllib.error.HTTPError):
+            if isinstance(err, TimeoutError) or (isinstance(err, urllib.error.URLError) and isinstance(err.reason, TimeoutError)):
+                detail = f"超时，最后步骤：{report.phase}"
+                report.finish()
+                print(f"{name}：{detail}", file=sys.stderr, flush=True)
+            elif isinstance(err, urllib.error.HTTPError):
                 detail = f"上游 HTTP {err.code}"
             elif isinstance(err, ValueError) and type(err) is ValueError:
                 detail = str(err)
             else:
                 detail = f"读取失败（{type(err).__name__}）"
             rows.append((name, "失败", detail))
-    if changes and not args.dry_run:
+        finally:
+            report.finish()
+    force_output = None
+    if changes and (args.force or not dry_run):
+        print("正在生成订阅文件…", file=sys.stderr, flush=True)
         output = json_text(build({**apps, **changes}))
+        if args.force:
+            force_output = Path(tempfile.mkdtemp(prefix="altstore-force-"))
+            (force_output / "apps").mkdir()
         for name, app in changes.items():
-            atomic_text(paths[name], json_text(app))
-        atomic_text(feed, output)
+            target = force_output / "apps" / paths[name].name if force_output else paths[name]
+            atomic_text(target, json_text(app))
+        atomic_text(force_output / "apps.json" if force_output else feed, output)
+        if force_output:
+            print(f"测试订阅已生成：{force_output / 'apps.json'}")
     summary = ["## AltStore 源检查", "", "| App | 结果 | 备注 |", "| --- | --- | --- |"]
     for name, status, detail in rows:
         safe = str(detail).replace("|", "／").replace("<", "＜").replace(">", "＞").replace("\n", " ")
@@ -282,6 +410,8 @@ def main():
     if path := os.environ.get("GITHUB_OUTPUT"):
         with open(path, "a", encoding="utf-8") as file:
             file.write(f"failures={failures}\n")
+            if force_output:
+                file.write(f"force_output={force_output}\n")
     return 1 if failures else 0
 
 
