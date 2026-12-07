@@ -32,4 +32,4 @@ python3 scripts/source.py update demo           # 只更新这一份及生成的
 python3 scripts/source.py update                # 检查全部已启用的清单
 ```
 
-GitHub Actions 每 6 小时检查，也可以手动指定 App。Summary 列出各项结果；有可用更新时，工作流先校验生成结果，再将清单和 `apps.json` 一起提交到 `main`，不开 PR。如果 `main` 同时被其他提交更新，普通推送会被拒绝，不会强推覆盖；下轮从最新版本重新检查。如果仓库规则禁止 Actions 直推，工作流会报错，不会绕过规则。未填写 `update` 的应用仍是手动维护。
+GitHub Actions 每天北京时间 08:23 检查，也可以手动指定 App。Summary 列出各项结果；有可用更新时，工作流先校验生成结果，再将清单和 `apps.json` 一起提交到 `main`，不开 PR。如果 `main` 同时被其他提交更新，普通推送会被拒绝，不会强推覆盖；下轮从最新版本重新检查。如果仓库规则禁止 Actions 直推，工作流会报错，不会绕过规则。未填写 `update` 的应用仍是手动维护。
