@@ -12,5 +12,10 @@
       "size": 55422988,
       "minOSVersion": "15.0"
     }
-  ]
+  ],
+  "update": {
+    "type": "github-release",
+    "url": "https://github.com/opa334/Dopamine",
+    "regex": "Dopamine\\.ipa"
+  }
 }
