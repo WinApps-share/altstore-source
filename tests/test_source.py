@@ -4,6 +4,7 @@ import io
 import os
 from pathlib import Path
 import plistlib
+from types import SimpleNamespace
 import tempfile
 import time
 import unittest
@@ -138,16 +139,72 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(seen, [])
         result = source.check_update(self.app, force=True, fetch_release=lambda _: self.release, read_metadata=metadata)
         updated, note = result
-        self.assertEqual(note, "同版本已走完更新流程，不追加重复记录")
+        self.assertEqual(note, "已更新同版本条目")
         self.assertEqual(len(updated["versions"]), 1)
         self.assertEqual(updated["versions"][0]["version"], "1.0")
         self.assertEqual(updated["versions"][0]["date"], self.release["published_at"])
         self.assertEqual(seen, [("Example.ipa", "Example/App")])
 
-    def test_build_bump_counts(self):
-        self.app["versions"][0]["buildVersion"] = "6"
+    def test_force_writes_same_release_metadata_and_preserves_local_fields(self):
+        current = self.app["versions"][0]
+        current.update(downloadURL=self.asset["browser_download_url"], size=99, localizedDescription="保留更新说明")
+        historical = {**current, "version": "0.9"}
+        self.app["versions"].append(historical)
+        self.meta["CFBundleShortVersionString"] = current["version"]
+
+        check_update = source.check_update
+        def check(app, *, force=False, report=None):
+            return check_update(app, force=force, fetch_release=lambda _: self.release,
+                                       read_metadata=lambda *_: self.meta)
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "apps").mkdir()
+            app_path = root / "apps/example.json"
+            source.atomic_text(app_path, source.json_text(self.app))
+            with patch.object(source, "ROOT", root), patch.object(source, "check_update", side_effect=check), \
+                    patch.dict(os.environ, {}, clear=True), contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                with patch("sys.argv", ["source", "update", "example", "--force", "--dry-run"]):
+                    self.assertEqual(source.main(), 0)
+                self.assertEqual(source.load_json(app_path), self.app)
+                self.assertFalse((root / "apps.json").exists())
+                with patch("sys.argv", ["source", "update", "example", "--force"]):
+                    self.assertEqual(source.main(), 0)
+            versions = source.load_json(app_path)["versions"]
+            self.assertEqual(len(versions), 2)
+            self.assertEqual(versions[1], historical)
+            self.assertEqual(versions[0]["localizedDescription"], "保留更新说明")
+            self.assertEqual(versions[0]["buildVersion"], "7")
+            self.assertEqual(versions[0]["size"], self.asset["size"])
+            self.assertEqual(versions[0]["date"], self.release["published_at"])
+            self.assertEqual(source.load_json(root / "apps.json")["apps"][0]["versionDate"], versions[0]["date"])
+
+    def test_force_does_not_replace_a_newer_version(self):
+        self.meta["CFBundleShortVersionString"] = "0.9"
+        updated, note = source.check_update(self.app, force=True, fetch_release=lambda _: self.release,
+                                           read_metadata=lambda *_: self.meta)
+        self.assertIsNone(updated)
+        self.assertIn("未降级", note)
+
+    def test_build_bump_replaces_current_version_instead_of_appending(self):
+        current = self.app["versions"][0]
+        current["buildVersion"] = "6"
+        historical = {**current, "version": "0.9"}
+        self.app["versions"].append(historical)
         self.meta["CFBundleShortVersionString"] = "1.0"
-        self.assertEqual(self.attempt()[0]["versions"][0]["buildVersion"], "7")
+        updated, _ = self.attempt()
+        self.assertEqual([item["version"] for item in updated["versions"]], ["1.0", "0.9"])
+        self.assertEqual(updated["versions"][0]["buildVersion"], "7")
+        self.assertEqual(updated["versions"][1], historical)
+
+    def test_force_does_not_replace_same_version_with_older_build(self):
+        self.app["versions"][0]["buildVersion"] = "8"
+        self.meta["CFBundleShortVersionString"] = "1.0"
+        updated, note = source.check_update(self.app, force=True, fetch_release=lambda _: self.release,
+                                           read_metadata=lambda *_: self.meta)
+        self.assertIsNone(updated)
+        self.assertIn("未降级", note)
 
     def test_package_version_takes_priority_over_release_tag(self):
         self.release["tag_name"] = "99.9"
@@ -194,7 +251,7 @@ class SourceTests(unittest.TestCase):
                 self.assertFalse((root / "apps.json").exists())
                 preview = root / "preview"
                 preview.mkdir()
-                with patch("sys.argv", ["source", "update", "good", "--force"]), \
+                with patch("sys.argv", ["source", "update", "good", "--force", "--preview"]), \
                         patch.object(source.tempfile, "mkdtemp", return_value=str(preview)):
                     self.assertEqual(source.main(), 0)
                 self.assertEqual(source.load_json(preview / "apps/good.json"), updated)
@@ -258,6 +315,32 @@ class SourceTests(unittest.TestCase):
             time.sleep(0.5)
         with source.app_deadline(1):
             pass
+
+    def test_github_env_auth_takes_priority(self):
+        with patch.dict(os.environ, {"GH_TOKEN": "fixture-env", "GITHUB_TOKEN": "fixture-second"}, clear=True), \
+                patch.object(source.subprocess, "run") as gh:
+            self.assertEqual(source.github_token(), "fixture-env")
+            gh.assert_not_called()
+
+    def test_github_local_auth_is_reused_without_printing_it(self):
+        with patch.dict(os.environ, {}, clear=True), \
+                patch.object(source.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="fixture-local\n")) as gh:
+            self.assertEqual(source.github_token(), "fixture-local")
+            self.assertEqual(gh.call_args.args[0], ["gh", "auth", "token", "--hostname", "github.com"])
+
+    def test_github_actions_without_token_has_no_local_fallback(self):
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}, clear=True), \
+                patch.object(source.subprocess, "run") as gh:
+            self.assertEqual(source.github_token(), "")
+            gh.assert_not_called()
+
+    def test_github_403_separates_rate_limit_and_permission_hints(self):
+        error = SimpleNamespace(code=403, headers={"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1796600000"})
+        self.assertIn("额度已用完", source.github_http_hint(error, False))
+        self.assertIn("重置时间", source.github_http_hint(error, True))
+        error.headers = {}
+        self.assertIn("未带认证", source.github_http_hint(error, False))
+        self.assertIn("已带认证", source.github_http_hint(error, True))
 
     def test_duplicate_json_keys_rejected(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -1,0 +1,29 @@
+{
+  "name": "Example App",
+  "bundleIdentifier": "org.example.app",
+  "developerName": "Example Developer",
+  "subtitle": "应用的一句话简介",
+  "localizedDescription": "应用的详细说明。",
+  "iconURL": "https://example.com/icon.png",
+  "tintColor": "#2563EB",
+  "category": "utilities",
+  "screenshots": [
+    "https://example.com/screenshot.png"
+  ],
+  "versions": [
+    {
+      "version": "1.0.0",
+      "buildVersion": "1",
+      "date": "2026-01-01T00:00:00Z",
+      "localizedDescription": "这一版的更新说明。",
+      "downloadURL": "https://example.com/Example.ipa",
+      "size": 1048576,
+      "minOSVersion": "15.0"
+    }
+  ],
+  "update": {
+    "type": "github-release",
+    "url": "https://github.com/example/example-app",
+    "regex": "Example[.]ipa"
+  }
+}

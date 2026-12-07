@@ -39,7 +39,7 @@ jobs:
         shell: bash
         run: |
           args=(update)
-          if [[ "$FORCE" == true ]]; then args+=(--force); fi
+          if [[ "$FORCE" == true ]]; then args+=(--force --preview); fi
           if [[ -n "$APP" ]]; then args+=(-- "$APP"); fi
           python3 scripts/source.py "${args[@]}"
       - name: Upload test feed

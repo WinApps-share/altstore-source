@@ -11,6 +11,7 @@ from pathlib import Path
 import plistlib
 import re
 import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -233,18 +234,59 @@ class AssetRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def github_token():
+    for name in ("GH_TOKEN", "GITHUB_TOKEN"):
+        if token := os.environ.get(name, "").strip():
+            return token
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        return ""
+    try:
+        result = subprocess.run(
+            ["gh", "auth", "token", "--hostname", "github.com"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, timeout=5, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def github_http_hint(err, authenticated):
+    if err.code not in (403, 429):
+        return None
+    headers = err.headers or {}
+    suffix = ""
+    if headers.get("X-RateLimit-Remaining") == "0":
+        reset = headers.get("X-RateLimit-Reset", "")
+        if reset.isascii() and reset.isdecimal() and len(reset) <= 11:
+            suffix = "，重置时间 " + dt.datetime.fromtimestamp(int(reset), tz=dt.timezone.utc).isoformat()
+        return f"GitHub API {err.code}：请求额度已用完{suffix}"
+    retry = headers.get("Retry-After", "")
+    if retry.isascii() and retry.isdecimal() and len(retry) <= 9:
+        return f"GitHub API {err.code}：请在 {retry} 秒后重试"
+    if err.code == 403:
+        hint = "已带认证，请检查仓库权限或 GitHub 限流" if authenticated else "未带认证，请检查 GitHub CLI 登录状态或 Token"
+        return f"GitHub API 403：{hint}"
+    return "GitHub API 429：请求过多，请稍后重试"
+
+
 def latest_release(repo):
     url = f"https://api.github.com/repos/{repo}/releases?per_page=30"
     headers = {"User-Agent": "winapps-altstore-source", "Accept": "application/vnd.github+json"}
-    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    token = github_token()
     if token:
         headers["Authorization"] = "Bearer " + token
     # Release API has no need to follow redirects with a bearer token.
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *args, **kwargs):
             return None
-    with urllib.request.build_opener(NoRedirect).open(urllib.request.Request(url, headers=headers), timeout=25) as r:
-        data = r.read(4 * 1024 * 1024 + 1)
+    try:
+        with urllib.request.build_opener(NoRedirect).open(urllib.request.Request(url, headers=headers), timeout=25) as r:
+            data = r.read(4 * 1024 * 1024 + 1)
+    except urllib.error.HTTPError as err:
+        if hint := github_http_hint(err, bool(token)):
+            raise ValueError(hint) from None
+        raise
     require(len(data) <= 4 * 1024 * 1024, "Release API 返回内容过大")
     releases = json.loads(data)
     require(isinstance(releases, list), "Release API 返回格式无效")
@@ -315,15 +357,14 @@ def check_update(app, *, force=False, fetch_release=latest_release, read_metadat
     require(bool(entry["buildVersion"]), "IPA 未声明 Build")
     require(bool(meta.get("MinimumOSVersion")), "IPA 未声明最低 iOS 版本，需人工核对")
     entry["minOSVersion"] = meta["MinimumOSVersion"]
-    if force:
-        check_app({**app, "versions": [entry]}, "测试版本")
     latest, candidate = order_key(current), order_key(entry)
     if candidate < latest:
         return None, "上游安装包版本更旧，未降级"
-    if candidate == latest:
-        if not force:
+    if candidate[0] == latest[0]:
+        if candidate == latest and not force:
             return None, "包内版本未增加"
-        return {**app, "versions": [entry, *app["versions"][1:]]}, "同版本已走完更新流程，不追加重复记录"
+        refreshed = {**current, **entry}
+        return {**app, "versions": [refreshed, *app["versions"][1:]]}, "已更新同版本条目"
     next_app = {**app, "versions": [entry, *app["versions"]]}
     return next_app, entry["version"]
 
@@ -335,8 +376,10 @@ def main():
     builder.add_argument("--check", action="store_true")
     updater = sub.add_parser("update")
     updater.add_argument("app", nargs="?", help="apps 中的清单文件名，不含 .json")
-    updater.add_argument("--dry-run", action="store_true")
-    updater.add_argument("--force", action="store_true", help="测试：即使同版本也生成测试订阅，不覆盖正式文件")
+    output_mode = updater.add_mutually_exclusive_group()
+    output_mode.add_argument("--dry-run", action="store_true", help="只检查，不写任何清单")
+    output_mode.add_argument("--preview", action="store_true", help="只将结果写到独立测试目录")
+    updater.add_argument("--force", action="store_true", help="同版本也重新校验并更新现有条目")
     updater.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT, help="每个 App 的检查总时限，单位秒（默认 300）")
     args = parser.parse_args()
     if args.command == "update" and not 1 <= args.timeout <= 3600:
@@ -353,7 +396,6 @@ def main():
             atomic_text(feed, output)
         return 0
     require(not args.app or args.app in apps, "找不到指定的 App")
-    dry_run = args.dry_run or args.force
     changes, rows, failures = {}, [], 0
     for name in [args.app] if args.app else sorted(apps):
         app = apps[name]
@@ -369,7 +411,7 @@ def main():
                 changes[name] = changed
             status = "无更新"
             if changed:
-                status = "已生成测试清单" if args.force else "待更新" if dry_run else "已更新"
+                status = "已生成测试清单" if args.preview else "待更新" if args.dry_run else "已更新"
             rows.append((name, status, detail))
         except Exception as err:
             failures += 1
@@ -387,11 +429,11 @@ def main():
         finally:
             report.finish()
     force_output = None
-    if changes and (args.force or not dry_run):
+    if changes and not args.dry_run:
         print("正在生成订阅文件…", file=sys.stderr, flush=True)
         output = json_text(build({**apps, **changes}))
-        if args.force:
-            force_output = Path(tempfile.mkdtemp(prefix="altstore-force-"))
+        if args.preview:
+            force_output = Path(tempfile.mkdtemp(prefix="altstore-preview-"))
             (force_output / "apps").mkdir()
         for name, app in changes.items():
             target = force_output / "apps" / paths[name].name if force_output else paths[name]
