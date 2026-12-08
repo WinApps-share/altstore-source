@@ -45,27 +45,6 @@
           "minOSVersion": "15.0"
         }
       ]
-    },
-    {
-      "name": "SideInstaller",
-      "bundleIdentifier": "com.frizzlem.sideinstaller",
-      "developerName": "FrizzleM",
-      "localizedDescription": "Install SideStore and LiveContainer directly on your iPhone. No PC required.",
-      "iconURL": "https://github.com/FrizzleM/SideInstaller/raw/58c5ea59b1fb7bd33c573e51a523dd0aca142bad/app-icon.png",
-      "version": "2.4.2",
-      "versionDate": "2026-12-07T09:15:00Z",
-      "downloadURL": "https://github.com/FrizzleM/SideInstaller/releases/download/v2.4.2/SideInstaller.ipa",
-      "size": 12014652,
-      "versions": [
-        {
-          "version": "2.4.2",
-          "date": "2026-12-07T09:15:00Z",
-          "downloadURL": "https://github.com/FrizzleM/SideInstaller/releases/download/v2.4.2/SideInstaller.ipa",
-          "size": 12014652,
-          "minOSVersion": "17.4",
-          "buildVersion": "1"
-        }
-      ]
     }
   ],
   "news": []
