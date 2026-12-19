@@ -25,6 +25,31 @@
       ]
     },
     {
+      "name": "iPadn",
+      "bundleIdentifier": "app.local.iPadn",
+      "developerName": "mengangs",
+      "localizedDescription": "在 iPhone 和 iPad 上搜索、下载、安装你拥有的 App。",
+      "iconURL": "https://github.com/mengangs/ipadn/raw/main/docs/images/icon.png",
+      "screenshots": [
+        "https://raw.githubusercontent.com/mengangs/ipadn/main/docs/images/zh/01-search.jpg"
+      ],
+      "version": "2.3.5",
+      "versionDate": "2026-11-23T15:22:43Z",
+      "downloadURL": "https://github.com/mengangs/ipadn/releases/download/v2.3.5/iPadn-2.3.5-unsigned.ipa",
+      "size": 50052300,
+      "versions": [
+        {
+          "version": "2.3.5",
+          "buildVersion": "41",
+          "date": "2026-11-23T15:22:43Z",
+          "localizedDescription": "这一版的更新说明。",
+          "downloadURL": "https://github.com/mengangs/ipadn/releases/download/v2.3.5/iPadn-2.3.5-unsigned.ipa",
+          "size": 50052300,
+          "minOSVersion": "16.0"
+        }
+      ]
+    },
+    {
       "name": "LiveContainer",
       "bundleIdentifier": "com.kdt.livecontainer",
       "developerName": "LiveContainer",
